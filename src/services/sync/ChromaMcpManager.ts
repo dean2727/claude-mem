@@ -191,7 +191,10 @@ export class ChromaMcpManager {
 
     logger.info('CHROMA_MCP', 'Connecting to chroma-mcp via MCP stdio', {
       command: uvxSpawnCommand,
-      args: uvxSpawnArgs.join(' ')
+      // Never log the raw args: remote/cloud mode carries --api-key, which
+      // would otherwise sit in plaintext in ~/.claude-mem/logs for anything
+      // that reads them (support bundles, screen shares, log shipping).
+      args: ChromaMcpManager.redactSecretArgs(uvxSpawnArgs).join(' ')
     });
 
     try {
@@ -338,6 +341,12 @@ export class ChromaMcpManager {
     return chromaMode === 'remote' ? null : paths.chroma();
   }
 
+  /** Mask the value that follows any credential-bearing flag, for safe logging. */
+  static redactSecretArgs(args: string[]): string[] {
+    const secretFlags = new Set(['--api-key', '--custom-auth-credentials', '--token']);
+    return args.map((arg, i) => (i > 0 && secretFlags.has(args[i - 1]) ? '<redacted>' : arg));
+  }
+
   private buildCommandArgs(localChromaDataDir: string | null = this.getLocalPersistentChromaDataDir()): string[] {
     const settings = SettingsDefaultsManager.loadFromFile(USER_SETTINGS_PATH);
     const pythonVersion = process.env.CLAUDE_MEM_PYTHON_VERSION || settings.CLAUDE_MEM_PYTHON_VERSION || '3.13';
@@ -350,6 +359,26 @@ export class ChromaMcpManager {
       const chromaTenant = settings.CLAUDE_MEM_CHROMA_TENANT || 'default_tenant';
       const chromaDatabase = settings.CLAUDE_MEM_CHROMA_DATABASE || 'default_database';
       const chromaApiKey = settings.CLAUDE_MEM_CHROMA_API_KEY || '';
+
+      // chroma-mcp's `http` client type IGNORES --tenant/--database/--api-key
+      // (it only reads host/port/ssl plus --custom-auth-credentials for basic
+      // auth). Passing cloud credentials with `http` therefore connects
+      // anonymously and dies in get_user_identity. Its `cloud` client type is
+      // the one that applies tenant/database/api-key — it hardcodes
+      // host=api.trychroma.com and ssl=true, so host/port/ssl are not passed.
+      const isCloud = Boolean(chromaApiKey)
+        && chromaTenant !== 'default_tenant'
+        && chromaDatabase !== 'default_database';
+
+      if (isCloud) {
+        return [
+          ...launcherPrefix,
+          '--client-type', 'cloud',
+          '--tenant', chromaTenant,
+          '--database', chromaDatabase,
+          '--api-key', chromaApiKey
+        ];
+      }
 
       const args = [
         ...launcherPrefix,
