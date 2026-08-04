@@ -296,6 +296,9 @@ export class SessionRoutes extends BaseRouteHandler {
     platformSource: z.string().optional(),
     tool_use_id: z.string().optional(),
     toolUseId: z.string().optional(),
+    // Backfill/import escape hatch: original event time (epoch ms), overriding
+    // the enqueue-time default used for observations.created_at_epoch.
+    occurredAtEpoch: z.number().optional(),
   }).passthrough();
 
   private static readonly summarizeByClaudeIdSchema = z.object({
@@ -303,6 +306,7 @@ export class SessionRoutes extends BaseRouteHandler {
     last_assistant_message: z.string().optional(),
     agentId: z.string().optional(),
     platformSource: z.string().optional(),
+    occurredAtEpoch: z.number().optional(),
   }).passthrough();
 
   private handleObservationsByClaudeId = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -316,6 +320,7 @@ export class SessionRoutes extends BaseRouteHandler {
       agentType,
       tool_use_id,
       toolUseId,
+      occurredAtEpoch,
     } = req.body;
     const platformSource = this.getPlatformSourceFromRequest(req);
 
@@ -329,6 +334,7 @@ export class SessionRoutes extends BaseRouteHandler {
       agentId,
       agentType,
       toolUseId: typeof tool_use_id === 'string' ? tool_use_id : (typeof toolUseId === 'string' ? toolUseId : undefined),
+      occurredAtEpoch: typeof occurredAtEpoch === 'number' ? occurredAtEpoch : undefined,
     });
 
     if (!result.ok) {
@@ -345,7 +351,7 @@ export class SessionRoutes extends BaseRouteHandler {
   });
 
   private handleSummarizeByClaudeId = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
-    const { contentSessionId, last_assistant_message, agentId } = req.body;
+    const { contentSessionId, last_assistant_message, agentId, occurredAtEpoch } = req.body;
     const platformSource = this.getPlatformSourceFromRequest(req);
 
     if (agentId) {
@@ -373,7 +379,11 @@ export class SessionRoutes extends BaseRouteHandler {
     const cleanedLastAssistantMessage = last_assistant_message
       ? stripMemoryTags(String(last_assistant_message))
       : last_assistant_message;
-    await this.sessionManager.queueSummarize(sessionDbId, cleanedLastAssistantMessage);
+    await this.sessionManager.queueSummarize(
+      sessionDbId,
+      cleanedLastAssistantMessage,
+      typeof occurredAtEpoch === 'number' ? occurredAtEpoch : undefined,
+    );
 
     await this.ensureGeneratorRunning(sessionDbId, 'summarize');
 

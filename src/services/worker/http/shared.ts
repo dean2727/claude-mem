@@ -52,6 +52,8 @@ export interface ObservationPayload {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  /** Backfill/import escape hatch: original event time (epoch ms), overriding the enqueue-time default. */
+  occurredAtEpoch?: number;
 }
 
 export async function ingestObservation(payload: ObservationPayload): Promise<IngestResult> {
@@ -133,6 +135,7 @@ export async function ingestObservation(payload: ObservationPayload): Promise<In
     agentId: typeof payload.agentId === 'string' ? payload.agentId : undefined,
     agentType: typeof payload.agentType === 'string' ? payload.agentType : undefined,
     toolUseId: typeof payload.toolUseId === 'string' ? payload.toolUseId : undefined,
+    occurredAtEpoch: typeof payload.occurredAtEpoch === 'number' ? payload.occurredAtEpoch : undefined,
   });
 
   await ensureGeneratorRunning?.(sessionDbId, 'observation');

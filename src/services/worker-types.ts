@@ -71,6 +71,8 @@ export interface PendingMessage {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  /** Backfill/import escape hatch: when the event actually happened, overriding the enqueue-time default used for created_at_epoch. */
+  occurred_at_epoch?: number;
 }
 
 export interface PendingMessageWithId extends PendingMessage {
@@ -87,6 +89,7 @@ export interface ObservationData {
   agentId?: string;
   agentType?: string;
   toolUseId?: string;
+  occurredAtEpoch?: number;
 }
 
 export interface SSEEvent {

@@ -64,7 +64,8 @@ export class SessionMessageBuffer {
     }
 
     const id = this.nextId++;
-    this.getList(sessionDbId).push({ id, message, claimed: false, enqueuedAt: Date.now() });
+    const enqueuedAt = message.occurred_at_epoch ?? Date.now();
+    this.getList(sessionDbId).push({ id, message, claimed: false, enqueuedAt });
     this.onMutate?.();
     this.signal(sessionDbId);
     return id;
