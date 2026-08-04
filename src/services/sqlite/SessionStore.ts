@@ -14,6 +14,7 @@ import {
 } from '../../types/database.js';
 import type { ObservationSearchResult, SessionSummarySearchResult } from './types.js';
 import { computeObservationContentHash } from './observations/store.js';
+import { computeSummaryContentHash } from './summaries/store.js';
 import { DEFAULT_PLATFORM_SOURCE, normalizePlatformSource, sortPlatformSources } from '../../shared/platform-source.js';
 import { findRecentDuplicateUserPrompt as findRecentDuplicateUserPromptRecord } from './prompts/get.js';
 import { normalizeStoredPromptText } from './prompt-storage.js';
@@ -421,6 +422,75 @@ export class SessionStore {
       logger.error('DB', 'Failed to recreate ux_pending_session_tool index, rolled back', {}, err);
       throw error;
     }
+  }
+
+  /**
+   * Give session_summaries the same content-hash dedupe observations have.
+   *
+   * Without it, replaying a transcript (backfill, recovery after a failed
+   * ingest) re-inserts every summary it regenerates, because migration 7
+   * deliberately dropped the UNIQUE(memory_session_id) constraint — multiple
+   * distinct summaries per session are legitimate. Hashing the content instead
+   * keeps that property while collapsing byte-identical repeats.
+   *
+   * Guards on live schema rather than the version stamp, so it self-heals on a
+   * database migrated by a different build.
+   */
+  private ensureSessionSummariesContentHash(): void {
+    const info = this.db.query('PRAGMA table_info(session_summaries)').all() as TableColumnInfo[];
+    if (!info.some(col => col.name === 'content_hash')) {
+      this.db.run('ALTER TABLE session_summaries ADD COLUMN content_hash TEXT');
+      logger.debug('DB', 'Added content_hash column to session_summaries table');
+    }
+
+    // Backfill hashes for pre-existing rows so the unique index can cover them.
+    const pending = this.db.prepare(`
+      SELECT id, memory_session_id, request, investigated, learned, completed, next_steps, notes
+      FROM session_summaries WHERE content_hash IS NULL
+    `).all() as Array<{
+      id: number;
+      memory_session_id: string;
+      request: string | null;
+      investigated: string | null;
+      learned: string | null;
+      completed: string | null;
+      next_steps: string | null;
+      notes: string | null;
+    }>;
+
+    if (pending.length > 0) {
+      const update = this.db.prepare('UPDATE session_summaries SET content_hash = ? WHERE id = ?');
+      const backfill = this.db.transaction(() => {
+        for (const row of pending) {
+          update.run(computeSummaryContentHash(row.memory_session_id, row), row.id);
+        }
+      });
+      backfill();
+      logger.info('DB', 'Backfilled session_summaries content hashes', { rows: pending.length });
+    }
+
+    // Collapse pre-existing exact duplicates, keeping the earliest row. Scoped
+    // to non-NULL hashes: SQLite groups NULLs together, so an unscoped GROUP BY
+    // would delete distinct rows that merely failed to hash.
+    const removed = this.db.prepare(`
+      DELETE FROM session_summaries
+       WHERE content_hash IS NOT NULL
+         AND id NOT IN (
+           SELECT MIN(id) FROM session_summaries
+            WHERE content_hash IS NOT NULL
+            GROUP BY memory_session_id, content_hash
+         )
+    `).run();
+    if (removed.changes > 0) {
+      logger.info('DB', 'Removed duplicate session summaries', { rows: removed.changes });
+    }
+
+    this.db.run(`
+      CREATE UNIQUE INDEX IF NOT EXISTS ux_session_summaries_content
+        ON session_summaries(memory_session_id, content_hash)
+    `);
+
+    this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(50, new Date().toISOString());
   }
 
   private recreatePendingSessionToolUniqueIndex(applied: SchemaVersion | undefined): void {
@@ -1113,7 +1183,7 @@ export class SessionStore {
         prompt_number INTEGER,
         created_at TEXT NOT NULL,
         created_at_epoch INTEGER NOT NULL,
-        FOREIGN KEY(memory_session_id) REFERENCES sdk_sessions(memory_session_id) ON DELETE CASCADE
+        FOREIGN KEY(memory_session_id) REFERENCES sdk_sessions(memory_session_id) ON DELETE CASCADE ON UPDATE CASCADE
       )
     `);
 
@@ -1138,6 +1208,13 @@ export class SessionStore {
     this.db.run('COMMIT');
 
     this.db.prepare('INSERT OR IGNORE INTO schema_versions (version, applied_at) VALUES (?, ?)').run(7, new Date().toISOString());
+
+    // The rebuild above recreates only the v7-era columns, so discovery_tokens
+    // is gone. ensureDiscoveryTokensColumn() runs later in the constructor but
+    // returns early once its version is stamped, leaving the column permanently
+    // missing on an already-migrated database. Clearing the stamp lets it
+    // re-apply on this same boot.
+    this.db.prepare('DELETE FROM schema_versions WHERE version = ?').run(11);
 
     logger.debug('DB', 'Successfully removed UNIQUE constraint from session_summaries.memory_session_id');
   }
@@ -1210,7 +1287,7 @@ export class SessionStore {
         prompt_number INTEGER,
         created_at TEXT NOT NULL,
         created_at_epoch INTEGER NOT NULL,
-        FOREIGN KEY(memory_session_id) REFERENCES sdk_sessions(memory_session_id) ON DELETE CASCADE
+        FOREIGN KEY(memory_session_id) REFERENCES sdk_sessions(memory_session_id) ON DELETE CASCADE ON UPDATE CASCADE
       )
     `);
 
@@ -2558,14 +2635,22 @@ export class SessionStore {
     const timestampEpoch = overrideTimestampEpoch ?? Date.now();
     const timestampIso = new Date(timestampEpoch).toISOString();
 
+    const contentHash = computeSummaryContentHash(memorySessionId, summary);
+
+    // DO NOTHING + RETURNING mirrors storeObservations: a byte-identical
+    // summary (transcript replay, retried ingest) collapses onto the existing
+    // row instead of duplicating, and callers still get a usable id.
     const stmt = this.db.prepare(`
       INSERT INTO session_summaries
       (memory_session_id, project, request, investigated, learned, completed,
-       next_steps, notes, prompt_number, discovery_tokens, created_at, created_at_epoch)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       next_steps, notes, prompt_number, discovery_tokens, created_at, created_at_epoch,
+       content_hash)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(memory_session_id, content_hash) DO NOTHING
+      RETURNING id
     `);
 
-    const result = stmt.run(
+    const inserted = stmt.get(
       memorySessionId,
       project,
       summary.request,
@@ -2577,13 +2662,29 @@ export class SessionStore {
       promptNumber || null,
       discoveryTokens,
       timestampIso,
-      timestampEpoch
-    );
+      timestampEpoch,
+      contentHash
+    ) as { id: number } | null;
 
-    return {
-      id: Number(result.lastInsertRowid),
-      createdAtEpoch: timestampEpoch
-    };
+    if (inserted) {
+      return { id: inserted.id, createdAtEpoch: timestampEpoch };
+    }
+
+    const existing = this.db.prepare(
+      'SELECT id, created_at_epoch FROM session_summaries WHERE memory_session_id = ? AND content_hash = ?'
+    ).get(memorySessionId, contentHash) as { id: number; created_at_epoch: number } | null;
+
+    if (!existing) {
+      throw new Error(
+        `storeSummary: ON CONFLICT without existing row for content_hash=${contentHash}`
+      );
+    }
+
+    logger.debug('DB', 'Duplicate session summary suppressed', {
+      memorySessionId,
+      existingId: existing.id
+    });
+    return { id: existing.id, createdAtEpoch: existing.created_at_epoch };
   }
 
   storeObservations(
