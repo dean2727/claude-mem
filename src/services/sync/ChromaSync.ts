@@ -621,7 +621,11 @@ export class ChromaSync {
     const promptIds = new Set<number>();
 
     let offset = 0;
-    const limit = 1000; 
+    // Hosted Chroma (Chroma Cloud) enforces a per-request quota on `Get` —
+    // 300 items on the default tier — and rejects the whole call above it, so a
+    // 1000-item page made bootstrap fail outright against a cloud backend. This
+    // is a pure page size: smaller pages mean more round trips, same result.
+    const limit = 250;
 
     logger.info('CHROMA_SYNC', 'Fetching existing Chroma document IDs...', { project });
 
