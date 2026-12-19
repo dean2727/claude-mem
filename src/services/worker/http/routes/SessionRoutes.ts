@@ -31,6 +31,7 @@ import {
 import { findClaudeExecutable } from '../../../../shared/find-claude-executable.js';
 import { isClassified } from '../../provider-errors.js';
 import { classifyClaudeError } from '../../ClaudeProvider.js';
+import { isLocalMemoryEnabled } from '../../LocalMemoryQueue.js';
 
 const MAX_USER_PROMPT_BYTES = 256 * 1024;
 
@@ -53,6 +54,58 @@ function normalizeAbortReason(
 }
 
 export class SessionRoutes extends BaseRouteHandler {
+  private localMemoryRunning = false;
+  private localMemoryWake = false;
+  private readonly localMemoryFailures = new Map<number, number>();
+
+  scheduleLocalMemory(): void {
+    if (this.sessionManager.isStopping || !isLocalMemoryEnabled()) return;
+    if (this.localMemoryRunning) {
+      this.localMemoryWake = true;
+      return;
+    }
+    this.localMemoryRunning = true;
+    this.localMemoryWake = false;
+    void this.drainLocalMemory().catch(error => {
+      logger.error('SESSION', 'Local memory queue failed', {}, error);
+    }).finally(() => {
+      this.localMemoryRunning = false;
+      if (this.localMemoryWake) this.scheduleLocalMemory();
+    });
+  }
+
+  private async drainLocalMemory(): Promise<void> {
+    const queue = this.sessionManager.getLocalMemoryQueue();
+    const deferred = new Set<number>();
+    const served = new Set<number>();
+    while (!this.sessionManager.isStopping && isLocalMemoryEnabled()) {
+      const now = Date.now();
+      const ready = queue.readySessions().filter(sessionId =>
+        !deferred.has(sessionId) && (this.localMemoryFailures.get(sessionId) ?? 0) <= now);
+      if (!ready.length) return;
+      let id = ready.find(sessionId => !served.has(sessionId));
+      if (id === undefined) {
+        served.clear();
+        id = ready[0];
+      }
+      served.add(id);
+      const batch = queue.nextBatch(id);
+      if (!batch.length) {
+        deferred.add(id);
+        continue;
+      }
+      const session = this.sessionManager.getSession(id) ?? this.sessionManager.initializeSession(id);
+      try {
+        await this.openRouterAgent.processLocalBatch(session, batch, this.workerService);
+        this.localMemoryFailures.delete(id);
+        this.workerService.broadcastProcessingStatus();
+      } catch (error) {
+        deferred.add(id);
+        this.localMemoryFailures.set(id, Date.now() + 60_000);
+        logger.warn('SESSION', 'Local memory batch deferred; events retained in SQLite', { sessionId: id }, error as Error);
+      }
+    }
+  }
   constructor(
     private sessionManager: SessionManager,
     private dbManager: DatabaseManager,
@@ -74,6 +127,10 @@ export class SessionRoutes extends BaseRouteHandler {
   }
 
   public async ensureGeneratorRunning(sessionDbId: number, source: string): Promise<void> {
+    if (isLocalMemoryEnabled()) {
+      if (source !== 'init') this.scheduleLocalMemory();
+      return;
+    }
     const session = this.sessionManager.getSession(sessionDbId);
     if (!session) return;
 
@@ -383,6 +440,7 @@ export class SessionRoutes extends BaseRouteHandler {
       sessionDbId,
       cleanedLastAssistantMessage,
       typeof occurredAtEpoch === 'number' ? occurredAtEpoch : undefined,
+      promptNumber,
     );
 
     await this.ensureGeneratorRunning(sessionDbId, 'summarize');

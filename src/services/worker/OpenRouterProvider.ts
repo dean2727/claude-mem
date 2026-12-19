@@ -4,12 +4,15 @@ import { resolveOpenRouterChatCompletionsUrl } from '../../shared/openrouter-bas
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../shared/paths.js';
 import { logger } from '../../utils/logger.js';
-import type { ActiveSession, ConversationMessage } from '../worker-types.js';
+import type { ActiveSession, ConversationMessage, PendingMessageWithId } from '../worker-types.js';
 import { DatabaseManager } from './DatabaseManager.js';
 import { SessionManager } from './SessionManager.js';
 import { ClassifiedProviderError } from './provider-errors.js';
 import { withRetry, parseRetryAfterMs } from './retry.js';
 import { OpenAICompatibleProvider, type ProviderQueryResult } from './OpenAICompatibleProvider.js';
+import { isLoopbackEndpoint, LOCAL_MEMORY_OUTPUT_TOKENS } from './LocalMemoryQueue.js';
+import { localMemoryResponseFormat, processLocalMemoryBatch } from './LocalMemoryBatch.js';
+import type { WorkerRef } from './agents/index.js';
 
 /**
  * OpenAI-compatible client configuration.
@@ -163,6 +166,19 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     return Math.ceil(text.length / CHARS_PER_TOKEN_ESTIMATE);
   }
 
+  async processLocalBatch(session: ActiveSession, batch: PendingMessageWithId[], worker: WorkerRef): Promise<void> {
+    const config = this.getConfig();
+    if (!config.apiKey || !isLoopbackEndpoint(config.apiUrl)) {
+      throw new Error('Local observer requires a loopback endpoint and an API key setting');
+    }
+    session.lastModelId = config.model;
+    this.prepareSessionExtras(session, config);
+    await processLocalMemoryBatch(session, batch, this.dbManager, this.sessionManager, config.model,
+      prompt => this.queryOpenRouterMultiTurn([{ role: 'user', content: prompt }],
+        config.apiKey, config.model, config.apiUrl, config.siteUrl, config.appName, session.abortController.signal),
+      worker);
+  }
+
   /**
    * Real usage only, both sides or nothing: a gateway that reports just one of
    * prompt/completion tokens must not produce a half-real event (a lone
@@ -199,7 +215,8 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     siteUrl: string | undefined,
     appName: string | undefined,
     priorRequestId: string | null,
-    attemptSignal: AbortSignal
+    attemptSignal: AbortSignal,
+    localBatch: boolean
   ): Promise<Response> {
     return fetch(apiUrl, {
       method: 'POST',
@@ -214,7 +231,9 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
         model,
         messages,
         temperature: 0.3,  // Lower temperature for structured extraction
-        max_tokens: 4096,
+        max_tokens: LOCAL_MEMORY_OUTPUT_TOKENS,
+        ...(isLoopbackEndpoint(apiUrl) ? { reasoning_effort: 'none' } : {}),
+        ...(localBatch ? { response_format: localMemoryResponseFormat } : {}),
         // Ask openrouter.ai for usage accounting (token counts + cost).
         // Only sent to openrouter.ai — strict custom gateways may reject
         // unknown body fields.
@@ -230,7 +249,8 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     model: string,
     apiUrl: string,
     siteUrl?: string,
-    appName?: string
+    appName?: string,
+    abortSignal?: AbortSignal
   ): Promise<ProviderQueryResult> {
     const messages = this.conversationToOpenAIMessages(history);
     const totalChars = history.reduce((sum, m) => sum + m.content.length, 0);
@@ -247,7 +267,7 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
     const data = await withRetry<OpenRouterResponse>(async (attemptSignal) => {
       let response: Response;
       try {
-        response = await this.fetchChatCompletion(apiUrl, apiKey, model, messages, siteUrl, appName, priorRequestId, attemptSignal);
+        response = await this.fetchChatCompletion(apiUrl, apiKey, model, messages, siteUrl, appName, priorRequestId, attemptSignal, abortSignal !== undefined);
       } catch (networkError: unknown) {
         const err = networkError instanceof Error ? networkError : new Error(String(networkError));
         throw classifyOpenRouterError({ cause: err });
@@ -284,8 +304,14 @@ export class OpenRouterProvider extends OpenAICompatibleProvider<OpenRouterConfi
       }
 
       return responseData;
-    }, { label: `OpenRouter ${model}` });
+    }, {
+      label: `OpenRouter ${model}`,
+      ...(isLoopbackEndpoint(apiUrl) ? { perAttemptTimeoutMs: 180_000, maxRetries: 0, abortSignal } : {}),
+    });
 
+    if (isLoopbackEndpoint(apiUrl) && data.choices?.[0]?.finish_reason === 'length') {
+      throw new Error('Local observer reached its output limit');
+    }
     if (!data.choices?.[0]?.message?.content) {
       logger.error('SDK', 'Empty response from OpenRouter');
       return { content: '' };

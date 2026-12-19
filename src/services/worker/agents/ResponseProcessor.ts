@@ -1,6 +1,6 @@
 
 import { logger } from '../../../utils/logger.js';
-import { parseAgentXml, type ParsedObservation, type ParsedSummary } from '../../../sdk/parser.js';
+import { parseAgentXml, type ParsedObservation, type ParsedSummary, type ParseResult } from '../../../sdk/parser.js';
 import {
   classifyObserverOutput,
   isAuthFailureObserverOutput,
@@ -284,17 +284,22 @@ export async function processAgentResponse(
   agentName: string,
   projectRoot?: string,
   modelId?: string,
-  responseContext?: ResponseContext
+  responseContext?: ResponseContext,
+  batch?: {
+    parsed: Extract<ParseResult, { valid: true }>;
+    events: readonly PendingMessage[];
+    confirm: () => void;
+  }
 ): Promise<void> {
   const processingStartedAt = Date.now();
   session.lastGeneratorActivity = Date.now();
   const context = responseContext ?? snapshotResponseContext(session);
 
-  if (text) {
+  if (text && !batch) {
     session.conversationHistory.push({ role: 'assistant', content: text });
   }
 
-  const parsed = parseAgentXml(text, session.contentSessionId);
+  const parsed = batch?.parsed ?? parseAgentXml(text, session.contentSessionId);
 
   // Provider enum for telemetry, derived once so the invalid-output and
   // success paths stamp the same value.
@@ -382,7 +387,7 @@ export async function processAgentResponse(
 
   const { observations, summary } = parsed;
   const summaryForStore = normalizeSummaryForStorage(summary);
-  const claimedMessages = sessionManager.getClaimedMessages(session.sessionDbId);
+  const claimedMessages = batch?.events ?? sessionManager.getClaimedMessages(session.sessionDbId);
   const fileEvidence = extractObservationFileEvidence(claimedMessages);
   const sanitizedObservations = sanitizeObservationFiles(observations, fileEvidence);
 
@@ -410,7 +415,8 @@ export async function processAgentResponse(
       context.promptNumber,
       discoveryTokens,
       originalTimestamp ?? undefined,
-      modelId
+      modelId,
+      batch?.confirm
     );
   } finally {
     session.pendingAgentId = null;
@@ -486,7 +492,7 @@ export async function processAgentResponse(
     });
   }
 
-  await sessionManager.confirmClaimedMessages(session.sessionDbId);
+  if (!batch) await sessionManager.confirmClaimedMessages(session.sessionDbId);
   session.earliestPendingTimestamp = null;
   worker?.broadcastProcessingStatus?.();
 

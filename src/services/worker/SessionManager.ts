@@ -2,6 +2,7 @@ import { DatabaseManager } from './DatabaseManager.js';
 import { logger } from '../../utils/logger.js';
 import type { ActiveSession, PendingMessage, PendingMessageWithId, ObservationData } from '../worker-types.js';
 import { SessionMessageBuffer } from './SessionMessageBuffer.js';
+import { isLocalMemoryEnabled, LocalMemoryQueue } from './LocalMemoryQueue.js';
 import { getSdkProcessForSession, ensureSdkProcessExit } from '../../supervisor/process-registry.js';
 import { getSupervisor } from '../../supervisor/index.js';
 import { telemetryBuffer } from '../telemetry/buffer.js';
@@ -10,6 +11,8 @@ export class SessionManager {
   private dbManager: DatabaseManager;
   private sessions: Map<number, ActiveSession> = new Map();
   private onPendingMutate?: () => void;
+  private localMemoryQueue?: LocalMemoryQueue;
+  isStopping = false;
   private readonly buffer = new SessionMessageBuffer(() => this.onPendingMutate?.());
 
   constructor(dbManager: DatabaseManager) {
@@ -18,6 +21,10 @@ export class SessionManager {
 
   setOnPendingMutate(cb: () => void): void {
     this.onPendingMutate = cb;
+  }
+
+  getLocalMemoryQueue(): LocalMemoryQueue {
+    return this.localMemoryQueue ??= new LocalMemoryQueue(this.dbManager.getSessionStore().db);
   }
 
   initializeSession(
@@ -177,6 +184,12 @@ export class SessionManager {
       occurred_at_epoch: data.occurredAtEpoch,
     };
 
+    if (isLocalMemoryEnabled()) {
+      this.getLocalMemoryQueue().enqueue(sessionDbId, session.platformSource, message);
+      this.onPendingMutate?.();
+      return;
+    }
+
     const messageId = this.buffer.enqueue(sessionDbId, message);
     const queueDepth = this.buffer.getPendingCount(sessionDbId);
     const toolSummary = logger.formatTool(data.tool_name, data.tool_input);
@@ -191,7 +204,7 @@ export class SessionManager {
     }
   }
 
-  async queueSummarize(sessionDbId: number, lastAssistantMessage?: string, occurredAtEpoch?: number): Promise<void> {
+  async queueSummarize(sessionDbId: number, lastAssistantMessage?: string, occurredAtEpoch?: number, promptNumber?: number): Promise<void> {
     let session = this.sessions.get(sessionDbId);
     if (!session) {
       session = this.initializeSession(sessionDbId);
@@ -201,7 +214,14 @@ export class SessionManager {
       type: 'summarize',
       last_assistant_message: lastAssistantMessage,
       occurred_at_epoch: occurredAtEpoch,
+      prompt_number: promptNumber,
     };
+
+    if (isLocalMemoryEnabled()) {
+      this.getLocalMemoryQueue().enqueue(sessionDbId, session.platformSource, message);
+      this.onPendingMutate?.();
+      return;
+    }
 
     const messageId = this.buffer.enqueue(sessionDbId, message);
     const queueDepth = this.buffer.getPendingCount(sessionDbId);
@@ -338,6 +358,7 @@ export class SessionManager {
   }
 
   async shutdownAll(): Promise<void> {
+    this.isStopping = true;
     const sessionIds = Array.from(this.sessions.keys());
     await Promise.all(sessionIds.map(id => this.deleteSession(id)));
   }
@@ -347,7 +368,7 @@ export class SessionManager {
   }
 
   getTotalQueueDepth(): number {
-    return this.buffer.getTotalDepth();
+    return this.buffer.getTotalDepth() + (this.localMemoryQueue?.depth() ?? 0);
   }
 
   async getTotalActiveWork(): Promise<number> {

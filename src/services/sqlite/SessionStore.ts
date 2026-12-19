@@ -2714,7 +2714,8 @@ export class SessionStore {
     promptNumber?: number,
     discoveryTokens: number = 0,
     overrideTimestampEpoch?: number,
-    generatedByModel?: string
+    generatedByModel?: string,
+    onStored?: () => void
   ): { observationIds: number[]; summaryId: number | null; createdAtEpoch: number } {
     const timestampEpoch = overrideTimestampEpoch ?? Date.now();
     const timestampIso = new Date(timestampEpoch).toISOString();
@@ -2799,6 +2800,7 @@ export class SessionStore {
         summaryId = Number(result.lastInsertRowid);
       }
 
+      onStored?.();
       return { observationIds, summaryId, createdAtEpoch: timestampEpoch };
     });
 
