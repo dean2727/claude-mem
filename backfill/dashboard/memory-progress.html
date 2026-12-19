@@ -1,0 +1,423 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>claude-mem · memory processing</title>
+<style>
+  /* Palette: reference instance, categorical slots 1-2 unchanged (blue, orange).
+     Dark values are the same hues re-stepped for the dark surface, per palette.md. */
+  :root {
+    color-scheme: light;
+    --surface-0: #f4f4f1;
+    --surface-1: #fcfcfb;
+    --text-primary: #0b0b0b;
+    --text-secondary: #52514e;
+    --text-muted: #898781;
+    --grid: #e1e0d9;
+    --baseline: #c3c2b7;
+    --border: rgba(11,11,11,0.10);
+    --series-1: #2a78d6;
+    --series-2: #eb6834;
+    --good: #0ca30c;
+    --warning: #fab219;
+    --critical: #d03b3b;
+    --radius: 10px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:where(:not([data-theme="light"])) {
+      color-scheme: dark;
+      --surface-0: #111110;
+      --surface-1: #1a1a19;
+      --text-primary: #ffffff;
+      --text-secondary: #c3c2b7;
+      --text-muted: #898781;
+      --grid: #2c2c2a;
+      --baseline: #383835;
+      --border: rgba(255,255,255,0.10);
+      --series-1: #3987e5;
+      --series-2: #d95926;
+    }
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --surface-0: #111110;
+    --surface-1: #1a1a19;
+    --text-primary: #ffffff;
+    --text-secondary: #c3c2b7;
+    --text-muted: #898781;
+    --grid: #2c2c2a;
+    --baseline: #383835;
+    --border: rgba(255,255,255,0.10);
+    --series-1: #3987e5;
+    --series-2: #d95926;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px;
+    background: var(--surface-0);
+    color: var(--text-primary);
+    font: 14px/1.5 ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+
+  header { display: flex; flex-wrap: wrap; gap: 12px; align-items: baseline; justify-content: space-between; margin-bottom: 4px; }
+  h1 { font-size: 19px; font-weight: 650; margin: 0; letter-spacing: -0.01em; }
+  .sub { color: var(--text-secondary); font-size: 13px; margin: 2px 0 18px; }
+  .meta { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; display: flex; gap: 10px; align-items: center; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--good); display: inline-block; }
+  .dot.stale { background: var(--warning); }
+  .dot.down { background: var(--critical); }
+
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 999px; padding: 5px 11px; font-size: 12.5px; color: var(--text-secondary);
+  }
+  .chip b { color: var(--text-primary); font-weight: 600; }
+  /* Status is never colour-alone: every chip carries a glyph + text label. */
+  .chip .glyph { font-size: 11px; line-height: 1; }
+  .ok .glyph { color: var(--good); }
+  .warn .glyph { color: var(--warning); }
+  .bad .glyph { color: var(--critical); }
+
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px; margin-bottom: 20px; }
+  .tile { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+  .tile .label { font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
+  .tile .value { font-size: 26px; font-weight: 640; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  .tile .delta { font-size: 12px; color: var(--text-muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .swatch { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 6px; vertical-align: 1px; }
+
+  .panels { display: grid; grid-template-columns: 1fr; gap: 16px; }
+  @media (min-width: 900px) { .panels.two { grid-template-columns: 1.35fr 1fr; } }
+  .panel { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; min-width: 0; }
+  .panel h2 { font-size: 13.5px; font-weight: 620; margin: 0 0 2px; }
+  .panel .hint { font-size: 12px; color: var(--text-muted); margin: 0 0 12px; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; color: var(--text-secondary); }
+  /* overflow-y must be stated explicitly: per spec a non-visible overflow-x
+     promotes visible overflow-y to auto, which added a stray vertical
+     scrollbar over the plot area. */
+  .chartbox { position: relative; overflow-x: auto; overflow-y: hidden; }
+  svg { display: block; width: 100%; height: auto; }
+  .tick { fill: var(--text-muted); font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .dlabel { font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  .tip {
+    position: absolute; pointer-events: none; opacity: 0; transition: opacity .1s;
+    background: var(--surface-1); border: 1px solid var(--border);
+    border-radius: 8px; padding: 8px 10px; font-size: 12px; min-width: 130px;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.13); z-index: 5;
+  }
+  .tip .t { color: var(--text-muted); font-size: 11px; margin-bottom: 4px; font-variant-numeric: tabular-nums; }
+  .tip .row { display: flex; justify-content: space-between; gap: 12px; }
+  .tip .row span:last-child { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+  .projects { max-height: 260px; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+  .projects li { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--grid); font-size: 12.5px; }
+  .projects li:last-child { border-bottom: 0; }
+  .projects .src { color: var(--text-muted); font-size: 11px; }
+
+  .tablewrap { overflow-x: auto; margin-top: 10px; display: none; }
+  table { border-collapse: collapse; width: 100%; font-size: 12px; }
+  th, td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--grid); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--text-secondary); font-weight: 600; }
+  button {
+    font: inherit; font-size: 12px; cursor: pointer; color: var(--text-secondary);
+    background: var(--surface-1); border: 1px solid var(--border); border-radius: 7px; padding: 4px 10px;
+  }
+  button:hover { color: var(--text-primary); }
+  .err { color: var(--critical); font-size: 12.5px; margin-bottom: 14px; display: none; }
+  footer { color: var(--text-muted); font-size: 11.5px; margin-top: 20px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Memory processing</h1>
+      <p class="sub">claude-mem · live worker + compression state</p>
+    </div>
+    <div class="meta">
+      <span><span class="dot" id="pulse"></span> <span id="updated">connecting…</span></span>
+      <button id="themeBtn" type="button">theme</button>
+      <button id="tableBtn" type="button" aria-expanded="false">table view</button>
+    </div>
+  </header>
+
+  <div class="err" id="err"></div>
+  <div class="chips" id="chips"></div>
+  <div class="tiles" id="tiles"></div>
+
+  <div class="panels two">
+    <div class="panel">
+      <h2>Memory growth</h2>
+      <p class="hint">Sampled every 3s since this page opened — not historical.</p>
+      <div class="legend" id="legend"></div>
+      <div class="chartbox">
+        <svg id="growth" viewBox="0 0 720 240" role="img" aria-label="Observations and summaries over time"></svg>
+        <div class="tip" id="tipG"></div>
+      </div>
+      <div class="tablewrap" id="tableG"></div>
+    </div>
+
+    <div class="panel">
+      <h2>Compression queue</h2>
+      <p class="hint">Items awaiting compression. Trends to zero when caught up.</p>
+      <div class="chartbox">
+        <svg id="queue" viewBox="0 0 480 240" role="img" aria-label="Compression queue depth over time"></svg>
+        <div class="tip" id="tipQ"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="panels" style="margin-top:16px">
+    <div class="panel">
+      <h2>Projects tracked</h2>
+      <p class="hint" id="projHint"></p>
+      <ul class="projects" id="projects"></ul>
+    </div>
+  </div>
+
+  <footer>
+    Served by the claude-mem worker, so it reads the API same-origin. Figures come from
+    <code>/api/stats</code>, <code>/api/processing-status</code>, <code>/api/health</code>,
+    <code>/api/chroma/status</code> and <code>/api/projects</code>.
+  </footer>
+</div>
+
+<script>
+const POLL_MS = 3000;
+const MAX_SAMPLES = 200;
+const samples = []; // {t, obs, summ, queue}
+let baseline = null;
+
+const $ = id => document.getElementById(id);
+const nf = new Intl.NumberFormat();
+const clock = t => new Date(t).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit', second:'2-digit'});
+
+async function getJSON(path) {
+  const r = await fetch(path, {cache: 'no-store'});
+  if (!r.ok) throw new Error(path + ' → HTTP ' + r.status);
+  return r.json();
+}
+
+async function poll() {
+  try {
+    // Chroma is allowed to fail without blanking the dashboard: a degraded vector
+    // index does not stop compression, and conflating the two hides real state.
+    const [stats, proc, health, projects, chroma] = await Promise.all([
+      getJSON('/api/stats'), getJSON('/api/processing-status'), getJSON('/api/health'),
+      getJSON('/api/projects'), getJSON('/api/chroma/status').catch(() => null),
+    ]);
+
+    const db = stats.database || {};
+    const s = {
+      t: Date.now(),
+      obs: db.observations ?? 0,
+      summ: db.summaries ?? 0,
+      queue: proc.queueDepth ?? 0,
+    };
+    if (!baseline) baseline = {obs: s.obs, summ: s.summ, t: s.t};
+    samples.push(s);
+    if (samples.length > MAX_SAMPLES) samples.shift();
+
+    $('err').style.display = 'none';
+    $('pulse').className = 'dot' + (proc.isProcessing ? '' : ' ');
+    $('updated').textContent = 'updated ' + clock(s.t);
+
+    renderChips(health, chroma, proc, stats);
+    renderTiles(s, db);
+    renderGrowth();
+    renderQueue();
+    renderProjects(projects);
+  } catch (e) {
+    $('pulse').className = 'dot down';
+    $('updated').textContent = 'disconnected';
+    $('err').style.display = 'block';
+    $('err').textContent = 'Cannot reach the worker: ' + e.message +
+      ' — is it running? (open this page from http://localhost:<worker-port>/)';
+  }
+}
+
+function renderChips(health, chroma, proc, stats) {
+  const chips = [];
+  const workerOk = health.status === 'ok';
+  chips.push(chip(workerOk ? 'ok' : 'bad', workerOk ? '●' : '▲', 'worker',
+    (health.status || '?') + ' · v' + (health.version || '?')));
+  chips.push(chip(proc.isProcessing ? 'ok' : 'warn', proc.isProcessing ? '▶' : '■',
+    'compression', proc.isProcessing ? 'running' : 'idle'));
+  if (chroma) {
+    chips.push(chip(chroma.connected ? 'ok' : 'bad', chroma.connected ? '●' : '▲',
+      'vector index', chroma.connected ? 'connected' : (chroma.status || 'unavailable')));
+  } else {
+    chips.push(chip('warn', '▲', 'vector index', 'unreachable'));
+  }
+  const deg = health.dependencies && health.dependencies.degraded;
+  chips.push(chip(deg ? 'warn' : 'ok', deg ? '▲' : '●', 'dependencies', deg ? 'degraded' : 'healthy'));
+  if (health.ai && health.ai.provider) chips.push(chip('ok', '●', 'provider', health.ai.provider));
+  const up = (stats.worker && stats.worker.uptime) || health.uptime;
+  if (up) chips.push(chip('ok', '●', 'uptime', fmtDur(up)));
+  $('chips').innerHTML = chips.join('');
+}
+function chip(kind, glyph, label, value) {
+  return `<span class="chip ${kind}"><span class="glyph" aria-hidden="true">${glyph}</span>${label} <b>${esc(value)}</b></span>`;
+}
+
+function renderTiles(s, db) {
+  const dObs = s.obs - baseline.obs, dSum = s.summ - baseline.summ;
+  const mins = Math.max((s.t - baseline.t) / 60000, 1 / 60);
+  const rate = (dObs + dSum) / mins;
+  const tiles = [
+    tile('<span class="swatch" style="background:var(--series-1)"></span>Observations', nf.format(s.obs), delta(dObs)),
+    tile('<span class="swatch" style="background:var(--series-2)"></span>Summaries', nf.format(s.summ), delta(dSum)),
+    tile('Queue depth', nf.format(s.queue), s.queue === 0 ? 'caught up' : 'awaiting compression'),
+    tile('Sessions', nf.format(db.sessions ?? 0), db.size ? (db.size / 1048576).toFixed(1) + ' MB on disk' : ''),
+    tile('Throughput', rate >= 0.05 ? rate.toFixed(1) + '/min' : '—', 'items stored since open'),
+  ];
+  $('tiles').innerHTML = tiles.join('');
+}
+function tile(label, value, sub) {
+  return `<div class="tile"><div class="label">${label}</div><div class="value">${value}</div><div class="delta">${esc(sub || '')}</div></div>`;
+}
+const delta = d => d > 0 ? `+${nf.format(d)} since open` : 'no change yet';
+
+/* ---- charts: hand-rolled SVG, 2px lines, recessive grid, selective labels ---- */
+function scaffold(svg, W, H, pad, maxY, xs) {
+  const [pt, pr, pb, pl] = pad;
+  const plotW = W - pl - pr, plotH = H - pt - pb;
+  const yOf = v => pt + plotH - (maxY ? (v / maxY) * plotH : 0);
+  const xOf = i => xs > 1 ? pl + (i / (xs - 1)) * plotW : pl + plotW / 2;
+  let g = '';
+  const ticks = 4;
+  for (let i = 0; i <= ticks; i++) {
+    const v = (maxY / ticks) * i, y = yOf(v);
+    g += `<line x1="${pl}" y1="${y}" x2="${W - pr}" y2="${y}" stroke="var(--grid)" stroke-width="1"/>`;
+    g += `<text class="tick" x="${pl - 8}" y="${y + 3.5}" text-anchor="end">${nf.format(Math.round(v))}</text>`;
+  }
+  g += `<line x1="${pl}" y1="${pt + plotH}" x2="${W - pr}" y2="${pt + plotH}" stroke="var(--baseline)" stroke-width="1"/>`;
+  return {g, yOf, xOf, plotW, plotH, pt, pl, pb, pr};
+}
+
+function renderGrowth() {
+  const svg = $('growth'), W = 720, H = 240, pad = [14, 58, 26, 52];
+  const obs = samples.map(s => s.obs), summ = samples.map(s => s.summ);
+  const maxY = niceMax(Math.max(1, ...obs, ...summ));
+  const sc = scaffold(svg, W, H, pad, maxY, samples.length);
+  let out = sc.g;
+
+  const line = (vals, color) => {
+    if (!vals.length) return '';
+    const d = vals.map((v, i) => `${i ? 'L' : 'M'}${sc.xOf(i).toFixed(1)},${sc.yOf(v).toFixed(1)}`).join('');
+    return `<path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`;
+  };
+  out += line(obs, 'var(--series-1)') + line(summ, 'var(--series-2)');
+
+  // Direct-label the latest point of each series only (never every point).
+  if (samples.length) {
+    const i = samples.length - 1;
+    [[obs, 'var(--series-1)'], [summ, 'var(--series-2)']].forEach(([vals, color]) => {
+      const x = sc.xOf(i), y = sc.yOf(vals[i]);
+      out += `<circle cx="${x}" cy="${y}" r="4" fill="${color}" stroke="var(--surface-1)" stroke-width="2"/>`;
+      out += `<text class="dlabel" x="${Math.min(x + 9, W - 6)}" y="${y + 4}" fill="${color}">${nf.format(vals[i])}</text>`;
+    });
+    out += `<text class="tick" x="${sc.pl}" y="${H - 8}">${clock(samples[0].t)}</text>`;
+    out += `<text class="tick" x="${W - pad[1]}" y="${H - 8}" text-anchor="end">${clock(samples[i].t)}</text>`;
+  }
+  svg.innerHTML = out;
+  hover(svg, $('tipG'), sc, W, i => {
+    const s = samples[i];
+    return `<div class="t">${clock(s.t)}</div>
+      <div class="row"><span><span class="swatch" style="background:var(--series-1)"></span>Observations</span><span>${nf.format(s.obs)}</span></div>
+      <div class="row"><span><span class="swatch" style="background:var(--series-2)"></span>Summaries</span><span>${nf.format(s.summ)}</span></div>`;
+  });
+
+  $('legend').innerHTML =
+    `<span><span class="swatch" style="background:var(--series-1)"></span>Observations</span>` +
+    `<span><span class="swatch" style="background:var(--series-2)"></span>Summaries</span>`;
+  renderTable();
+}
+
+function renderQueue() {
+  const svg = $('queue'), W = 480, H = 240, pad = [14, 16, 26, 46];
+  const q = samples.map(s => s.queue);
+  const maxY = niceMax(Math.max(1, ...q));
+  const sc = scaffold(svg, W, H, pad, maxY, samples.length);
+  let out = sc.g;
+  if (samples.length) {
+    const pts = q.map((v, i) => `${sc.xOf(i).toFixed(1)},${sc.yOf(v).toFixed(1)}`);
+    const base = sc.pt + sc.plotH;
+    out += `<path d="M${sc.xOf(0).toFixed(1)},${base} L${pts.join(' L')} L${sc.xOf(q.length - 1).toFixed(1)},${base} Z"
+             fill="var(--series-1)" fill-opacity="0.13"/>`;
+    out += `<path d="M${pts.join(' L')}" fill="none" stroke="var(--series-1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+    const i = q.length - 1;
+    out += `<circle cx="${sc.xOf(i)}" cy="${sc.yOf(q[i])}" r="4" fill="var(--series-1)" stroke="var(--surface-1)" stroke-width="2"/>`;
+    out += `<text class="tick" x="${sc.pl}" y="${H - 8}">${clock(samples[0].t)}</text>`;
+    out += `<text class="tick" x="${W - pad[1]}" y="${H - 8}" text-anchor="end">${clock(samples[i].t)}</text>`;
+  }
+  svg.innerHTML = out;
+  hover(svg, $('tipQ'), sc, W, i =>
+    `<div class="t">${clock(samples[i].t)}</div>
+     <div class="row"><span>Queue depth</span><span>${nf.format(samples[i].queue)}</span></div>`);
+}
+
+function hover(svg, tip, sc, W, body) {
+  svg.onmousemove = ev => {
+    if (!samples.length) return;
+    const r = svg.getBoundingClientRect();
+    const xUser = ((ev.clientX - r.left) / r.width) * W;
+    const frac = (xUser - sc.pl) / sc.plotW;
+    const i = Math.max(0, Math.min(samples.length - 1, Math.round(frac * (samples.length - 1))));
+    tip.innerHTML = body(i);
+    tip.style.opacity = 1;
+    const px = (sc.xOf(i) / W) * r.width;
+    tip.style.left = Math.max(4, Math.min(px + 12, r.width - tip.offsetWidth - 4)) + 'px';
+    tip.style.top = '10px';
+  };
+  svg.onmouseleave = () => { tip.style.opacity = 0; };
+}
+
+function renderProjects(p) {
+  const bySrc = p.projectsBySource || {};
+  const srcOf = name => Object.keys(bySrc).filter(s => (bySrc[s] || []).includes(name));
+  const list = (p.projects || []).slice().sort((a, b) => a.localeCompare(b));
+  $('projHint').textContent = `${list.length} projects · sources: ${(p.sources || []).join(', ') || '—'}`;
+  $('projects').innerHTML = list.map(n =>
+    `<li><span>${esc(n)}</span><span class="src">${esc(srcOf(n).join(' · ') || '—')}</span></li>`).join('')
+    || '<li><span class="src">none yet</span></li>';
+}
+
+function renderTable() {
+  const rows = samples.slice(-40).reverse().map(s =>
+    `<tr><td>${clock(s.t)}</td><td>${nf.format(s.obs)}</td><td>${nf.format(s.summ)}</td><td>${nf.format(s.queue)}</td></tr>`).join('');
+  $('tableG').innerHTML =
+    `<table><caption class="tick" style="text-align:left;padding:4px 0">Latest samples</caption>
+     <thead><tr><th>Time</th><th>Observations</th><th>Summaries</th><th>Queue</th></tr></thead>
+     <tbody>${rows}</tbody></table>`;
+}
+
+const niceMax = v => { const p = Math.pow(10, Math.floor(Math.log10(v))); return Math.ceil(v / p) * p; };
+const fmtDur = s => s >= 3600 ? Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm'
+                  : s >= 60 ? Math.floor(s / 60) + 'm' : Math.round(s) + 's';
+const esc = t => String(t).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+$('themeBtn').onclick = () => {
+  const cur = document.documentElement.getAttribute('data-theme');
+  const dark = cur ? cur === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
+  renderGrowth(); renderQueue();
+};
+$('tableBtn').onclick = e => {
+  const w = $('tableG'), show = w.style.display !== 'block';
+  w.style.display = show ? 'block' : 'none';
+  e.target.setAttribute('aria-expanded', String(show));
+};
+
+poll();
+setInterval(poll, POLL_MS);
+</script>
+</body>
+</html>
