@@ -55,16 +55,20 @@ export class SearchOrchestrator {
     }
 
     if (this.chromaStrategy) {
-      logger.debug('SEARCH', 'Orchestrator: Using Chroma semantic search', {});
+      logger.debug('SEARCH', 'Orchestrator: Using semantic search', {});
       try {
         const chromaResult = await this.chromaStrategy.search(options);
         if (options.platformSource && this.isEmptyResult(chromaResult)) {
-          logger.debug('SEARCH', 'Orchestrator: platform-scoped Chroma search returned zero matches; falling back to SQLite', {});
+          logger.debug('SEARCH', 'Orchestrator: platform-scoped semantic search returned zero matches; falling back to SQLite', {});
           return await this.sqliteStrategy.search(options);
         }
         return chromaResult;
       } catch (error) {
         const errorObj = error instanceof Error ? error : new Error(String(error));
+        if (this.chromaSync?.backend === 'qdrant') {
+          logger.warn('SEARCH', 'Qdrant search failed, using SQLite', {}, errorObj);
+          return this.sqliteStrategy.search(options);
+        }
         throw new ChromaUnavailableError(
           `Chroma query failed: ${errorObj.message}`,
           errorObj
@@ -72,7 +76,7 @@ export class SearchOrchestrator {
       }
     }
 
-    logger.debug('SEARCH', 'Orchestrator: Chroma not configured', {});
+    logger.debug('SEARCH', 'Orchestrator: Vector search not configured', {});
     return {
       results: { observations: [], sessions: [], prompts: [] },
       usedChroma: false,

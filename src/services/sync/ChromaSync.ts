@@ -150,7 +150,7 @@ export class ChromaSync {
     });
   }
 
-  private formatObservationDocs(obs: StoredObservation): ChromaDocument[] {
+  protected formatObservationDocs(obs: StoredObservation): ChromaDocument[] {
     const documents: ChromaDocument[] = [];
 
     const facts = obs.facts ? JSON.parse(obs.facts) : [];
@@ -216,7 +216,7 @@ export class ChromaSync {
     return documents;
   }
 
-  private formatSummaryDocs(summary: StoredSummary): ChromaDocument[] {
+  protected formatSummaryDocs(summary: StoredSummary): ChromaDocument[] {
     const documents: ChromaDocument[] = [];
 
     const baseMetadata: Record<string, string | number | null> = {
@@ -428,6 +428,12 @@ export class ChromaSync {
     return written;
   }
 
+  readonly backend: 'chroma' | 'qdrant' = 'chroma';
+
+  protected recordLiveWrite(project: string, kind: 'observations' | 'summaries' | 'prompts', id: number): void {
+    ChromaSyncState.bump(project, kind, id);
+  }
+
   async syncObservation(
     observationId: number,
     memorySessionId: string,
@@ -458,7 +464,8 @@ export class ChromaSync {
 
     const documents = this.formatObservationDocs(stored);
 
-    logger.info('CHROMA_SYNC', 'Syncing observation', {
+    logger.info(this.backend === 'qdrant' ? 'VECTOR' : 'CHROMA_SYNC', 'Syncing observation', {
+      backend: this.backend,
       observationId,
       documentCount: documents.length,
       project
@@ -471,7 +478,7 @@ export class ChromaSync {
     // #2282).
     const written = await this.addDocuments(documents);
     if (written === documents.length) {
-      ChromaSyncState.bump(project, 'observations', observationId);
+      this.recordLiveWrite(project, 'observations', observationId);
     } else {
       logger.warn('CHROMA_SYNC', 'Observation watermark bump skipped — partial write', {
         observationId,
@@ -509,7 +516,8 @@ export class ChromaSync {
 
     const documents = this.formatSummaryDocs(stored);
 
-    logger.info('CHROMA_SYNC', 'Syncing summary', {
+    logger.info(this.backend === 'qdrant' ? 'VECTOR' : 'CHROMA_SYNC', 'Syncing summary', {
+      backend: this.backend,
       summaryId,
       documentCount: documents.length,
       project
@@ -518,7 +526,7 @@ export class ChromaSync {
     // Only bump on a confirmed full write — see syncObservation() for rationale.
     const written = await this.addDocuments(documents);
     if (written === documents.length) {
-      ChromaSyncState.bump(project, 'summaries', summaryId);
+      this.recordLiveWrite(project, 'summaries', summaryId);
     } else {
       logger.warn('CHROMA_SYNC', 'Summary watermark bump skipped — partial write', {
         summaryId,
@@ -529,7 +537,7 @@ export class ChromaSync {
     }
   }
 
-  private formatUserPromptDoc(prompt: StoredUserPrompt): ChromaDocument {
+  protected formatUserPromptDoc(prompt: StoredUserPrompt): ChromaDocument {
     return {
       id: `prompt_${prompt.id}`,
       document: prompt.prompt_text,
@@ -567,7 +575,8 @@ export class ChromaSync {
 
     const document = this.formatUserPromptDoc(stored);
 
-    logger.info('CHROMA_SYNC', 'Syncing user prompt', {
+    logger.info(this.backend === 'qdrant' ? 'VECTOR' : 'CHROMA_SYNC', 'Syncing user prompt', {
+      backend: this.backend,
       promptId,
       project
     });
@@ -575,7 +584,7 @@ export class ChromaSync {
     // Only bump on a confirmed full write — see syncObservation() for rationale.
     const written = await this.addDocuments([document]);
     if (written === 1) {
-      ChromaSyncState.bump(project, 'prompts', promptId);
+      this.recordLiveWrite(project, 'prompts', promptId);
     } else {
       logger.warn('CHROMA_SYNC', 'Prompt watermark bump skipped — write failed', {
         promptId,
@@ -1023,7 +1032,7 @@ export class ChromaSync {
     return this.deduplicateQueryResults(results);
   }
 
-  private deduplicateQueryResults(results: any): { ids: number[]; distances: number[]; metadatas: any[] } {
+  protected deduplicateQueryResults(results: any): { ids: number[]; distances: number[]; metadatas: any[] } {
     const ids: number[] = [];
     const seen = new Set<string>();
     const docIds = results?.ids?.[0] || [];

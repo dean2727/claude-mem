@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 
 type LogLevel = 'DEBUG' | 'INFO' | 'WARN' | 'ERROR';
-type LogComponent = 'HOOK' | 'WORKER' | 'SDK' | 'PARSER' | 'DB' | 'SYSTEM' | 'HTTP' | 'SESSION' | 'CHROMA';
+type LogComponent = 'HOOK' | 'WORKER' | 'SDK' | 'PARSER' | 'DB' | 'SYSTEM' | 'HTTP' | 'SESSION' | 'CHROMA' | 'VECTOR';
 
 interface ParsedLogLine {
   raw: string;
@@ -29,6 +29,7 @@ const LOG_COMPONENTS: { key: LogComponent; label: string; icon: string; color: s
   { key: 'SYSTEM', label: 'System', icon: '💻', color: '#8b949e' },
   { key: 'HTTP', label: 'HTTP', icon: '🌐', color: '#39d353' },
   { key: 'SESSION', label: 'Session', icon: '📋', color: '#db61a2' },
+  { key: 'VECTOR', label: 'Vector search', icon: '🔎', color: '#2b948a' },
   { key: 'CHROMA', label: 'Chroma', icon: '🔮', color: '#a855f7' },
 ];
 
@@ -82,7 +83,7 @@ export function LogsDrawer({ isOpen, onClose }: LogsDrawerProps) {
     new Set(['DEBUG', 'INFO', 'WARN', 'ERROR'])
   );
   const [activeComponents, setActiveComponents] = useState<Set<LogComponent>>(
-    new Set(['HOOK', 'WORKER', 'SDK', 'PARSER', 'DB', 'SYSTEM', 'HTTP', 'SESSION', 'CHROMA'])
+    new Set(['HOOK', 'WORKER', 'SDK', 'PARSER', 'DB', 'SYSTEM', 'HTTP', 'SESSION', 'CHROMA', 'VECTOR'])
   );
   const [alignmentOnly, setAlignmentOnly] = useState(false);
 
@@ -234,7 +235,7 @@ export function LogsDrawer({ isOpen, onClose }: LogsDrawerProps) {
 
   const setAllComponents = useCallback((enabled: boolean) => {
     if (enabled) {
-      setActiveComponents(new Set(['HOOK', 'WORKER', 'SDK', 'PARSER', 'DB', 'SYSTEM', 'HTTP', 'SESSION', 'CHROMA']));
+      setActiveComponents(new Set(['HOOK', 'WORKER', 'SDK', 'PARSER', 'DB', 'SYSTEM', 'HTTP', 'SESSION', 'CHROMA', 'VECTOR']));
     } else {
       setActiveComponents(new Set());
     }

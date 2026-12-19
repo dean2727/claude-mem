@@ -4,6 +4,7 @@ import { SessionStore } from '../sqlite/SessionStore.js';
 import { SessionSearch } from '../sqlite/SessionSearch.js';
 import { openConfiguredSqliteDatabase } from '../sqlite/connection.js';
 import { ChromaSync } from '../sync/ChromaSync.js';
+import { QdrantSync } from '../sync/QdrantSync.js';
 import { CloudSync } from '../sync/CloudSync.js';
 import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH, DB_PATH } from '../../shared/paths.js';
@@ -29,7 +30,13 @@ export class DatabaseManager {
     this.sessionSearch = new SessionSearch(this.db);
 
     const chromaEnabled = settings.CLAUDE_MEM_CHROMA_ENABLED !== 'false';
-    if (chromaEnabled) {
+    if (settings.CLAUDE_MEM_VECTOR_BACKEND === 'qdrant') {
+      try {
+        this.chromaSync = new QdrantSync(settings);
+      } catch {
+        logger.error('DB', 'Invalid Qdrant settings, using SQLite-only search');
+      }
+    } else if (chromaEnabled) {
       this.chromaSync = new ChromaSync('claude-mem');
     } else {
       logger.info('DB', 'Chroma disabled via CLAUDE_MEM_CHROMA_ENABLED=false, using SQLite-only search');
@@ -50,6 +57,7 @@ export class DatabaseManager {
   }
 
   async close(): Promise<void> {
+    this.getQdrantSync()?.close();
     this.chromaSync = null;
 
     this.cloudSync?.stop();
@@ -79,6 +87,11 @@ export class DatabaseManager {
     return this.sessionSearch;
   }
 
+  getQdrantSync(): QdrantSync | null {
+    return this.chromaSync instanceof QdrantSync ? this.chromaSync : null;
+  }
+
+  // Existing write sites share the document format and semantic search contract.
   getChromaSync(): ChromaSync | null {
     return this.chromaSync;
   }

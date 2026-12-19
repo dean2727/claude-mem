@@ -464,7 +464,7 @@ export class DataRoutes extends BaseRouteHandler {
             obs.created_at_epoch,
             platformSource
           ).catch(err => {
-            logger.error('CHROMA', 'Import ChromaDB sync failed', { id }, err as Error);
+            logger.error('VECTOR', 'Import vector sync failed', { id }, err as Error);
           });
         };
 
@@ -474,7 +474,7 @@ export class DataRoutes extends BaseRouteHandler {
             await Promise.all(batch.map(syncOne));
           }
         })().catch(err => {
-          logger.error('CHROMA', 'Import ChromaDB batch sync failed', {}, err as Error);
+          logger.error('VECTOR', 'Import vector batch sync failed', {}, err as Error);
         });
       }
     }

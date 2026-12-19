@@ -314,7 +314,7 @@ export class WorkerService implements WorkerRef {
 
   private registerRoutes(): void {
 
-    this.server.registerRoutes(new ChromaRoutes());
+    this.server.registerRoutes(new ChromaRoutes(() => this.dbManager.getQdrantSync()));
 
     this.server.app.get('/api/context/inject', async (req, res, next) => {
       if (!this.initializationCompleteFlag || !this.searchRoutes) {
@@ -478,7 +478,9 @@ export class WorkerService implements WorkerRef {
       runOneTimeCwdRemap();
 
       const chromaEnabled = settings.CLAUDE_MEM_CHROMA_ENABLED !== 'false';
-      if (chromaEnabled) {
+      if (settings.CLAUDE_MEM_VECTOR_BACKEND === 'qdrant') {
+        logger.info('SYSTEM', 'Using Qdrant for semantic indexing and retrieval');
+      } else if (chromaEnabled) {
         this.chromaMcpManager = ChromaMcpManager.getInstance();
         logger.info('SYSTEM', 'ChromaMcpManager initialized (lazy - connects on first use)');
       } else {
@@ -645,6 +647,7 @@ export class WorkerService implements WorkerRef {
 
       await this.startTranscriptWatcher(settings);
 
+      this.dbManager.getQdrantSync()?.start(this.dbManager.getSessionStore());
       if (this.chromaMcpManager) {
         ChromaSync.backfillAllProjects(this.dbManager.getSessionStore()).then(() => {
           logger.info('CHROMA_SYNC', 'Backfill check complete for all projects');
@@ -1393,9 +1396,9 @@ async function main() {
       console.log(`  Merged branches:      ${result.mergedBranches.join(', ') || '(none)'}`);
       console.log(`  Observations adopted: ${result.adoptedObservations}`);
       console.log(`  Summaries adopted:    ${result.adoptedSummaries}`);
-      console.log(`  Chroma docs updated:  ${result.chromaUpdates}`);
+      console.log(`  Vector documents updated:  ${result.chromaUpdates}`);
       if (result.chromaFailed > 0) {
-        console.log(`  Chroma sync failures: ${result.chromaFailed} (will retry on next run)`);
+        console.log(`  Vector sync failures: ${result.chromaFailed} (will retry on next run)`);
       }
       for (const err of result.errors) {
         console.log(`  ! ${err.worktree}: ${err.error}`);

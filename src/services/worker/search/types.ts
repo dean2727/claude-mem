@@ -44,7 +44,7 @@ export interface ExtendedSearchOptions extends SearchOptions {
   format?: 'text' | 'json';
 }
 
-export type SearchStrategyHint = 'chroma' | 'sqlite' | 'hybrid' | 'auto';
+export type SearchStrategyHint = 'qdrant' | 'chroma' | 'sqlite' | 'hybrid' | 'auto';
 
 export interface StrategySearchOptions extends ExtendedSearchOptions {
   query?: string;

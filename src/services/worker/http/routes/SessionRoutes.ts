@@ -600,13 +600,13 @@ export class SessionRoutes extends BaseRouteHandler {
           const truncatedPrompt = promptText.length > 60
             ? promptText.substring(0, 60) + '...'
             : promptText;
-          logger.debug('CHROMA', 'User prompt synced', {
+          logger.debug('VECTOR', 'User prompt synced', {
             promptId: latestPrompt.id,
             duration: `${chromaDuration}ms`,
             prompt: truncatedPrompt
           });
         }).catch((error) => {
-          logger.error('CHROMA', 'User prompt sync failed, continuing without vector search', {
+          logger.error('VECTOR', 'User prompt sync failed, continuing without vector search', {
             promptId: latestPrompt.id,
             prompt: promptText.length > 60 ? promptText.substring(0, 60) + '...' : promptText
           }, error);

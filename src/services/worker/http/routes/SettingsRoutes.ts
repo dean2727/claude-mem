@@ -38,7 +38,8 @@ export class SettingsRoutes extends BaseRouteHandler {
     const settingsPath = paths.settings();
     this.ensureSettingsFile(settingsPath);
     const settings = SettingsDefaultsManager.loadFromFile(settingsPath);
-    res.json(settings);
+    const { CLAUDE_MEM_QDRANT_API_KEY, CLAUDE_MEM_CHROMA_API_KEY, ...visible } = settings;
+    res.json(visible);
   });
 
   private handleGetDependencyHealth = this.wrapHandler((_req: Request, res: Response): void => {

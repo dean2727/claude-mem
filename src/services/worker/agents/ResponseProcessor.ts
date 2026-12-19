@@ -591,14 +591,14 @@ async function syncAndBroadcastObservations(
       session.platformSource
     ).then(() => {
       const chromaDuration = Date.now() - chromaStart;
-      logger.debug('CHROMA', 'Observation synced', {
+      logger.debug('VECTOR', 'Observation synced', {
         obsId,
         duration: `${chromaDuration}ms`,
         type: obs.type,
         title: obs.title || '(untitled)'
       });
     }).catch((error) => {
-      logger.error('CHROMA', `${agentName} chroma sync failed, continuing without vector search`, {
+      logger.error('VECTOR', `${agentName} vector sync failed, continuing without vector search`, {
         obsId,
         type: obs.type,
         title: obs.title || '(untitled)'
@@ -681,13 +681,13 @@ async function syncAndBroadcastSummary(
     session.platformSource
   ).then(() => {
     const chromaDuration = Date.now() - chromaStart;
-    logger.debug('CHROMA', 'Summary synced', {
+    logger.debug('VECTOR', 'Summary synced', {
       summaryId: result.summaryId,
       duration: `${chromaDuration}ms`,
       request: summaryForStore.request || '(no request)'
     });
   }).catch((error) => {
-    logger.error('CHROMA', `${agentName} chroma sync failed, continuing without vector search`, {
+    logger.error('VECTOR', `${agentName} vector sync failed, continuing without vector search`, {
       summaryId: result.summaryId,
       request: summaryForStore.request || '(no request)'
     }, error);

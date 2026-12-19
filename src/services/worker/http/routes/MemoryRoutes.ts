@@ -72,7 +72,7 @@ export class MemoryRoutes extends BaseRouteHandler {
     this.dbManager.getCloudSync()?.notify();
 
     if (!chromaSync) {
-      logger.debug('CHROMA', 'ChromaDB sync skipped (chromaSync not available)', { id: result.id });
+      logger.debug('VECTOR', 'Vector sync skipped (chromaSync not available)', { id: result.id });
       res.json({
         success: true,
         id: result.id,
@@ -90,7 +90,7 @@ export class MemoryRoutes extends BaseRouteHandler {
       0,
       result.createdAtEpoch
     ).catch(err => {
-      logger.error('CHROMA', 'ChromaDB sync failed', { id: result.id }, err as Error);
+      logger.error('VECTOR', 'Vector sync failed', { id: result.id }, err as Error);
     });
 
     res.json({

@@ -19,6 +19,7 @@ export type Component =
   | 'CHROMA'
   | 'CHROMA_MCP'
   | 'CHROMA_SYNC'
+  | 'VECTOR'
   | 'CLAUDE_MD'
   | 'CLOUD_SYNC'
   | 'CONFIG'

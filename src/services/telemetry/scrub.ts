@@ -85,6 +85,7 @@ export const ALLOWED_PROPERTY_KEYS: Set<string> = new Set([
   // Never the query, never an error message.
   'result_count',
   'chroma_available',
+  'qdrant_available',
   'fallback_reason',
   // session_compressed trust signals — booleans, counters, and our own
   // closed enums (invalid_output_class: xml | idle | prose, where 'xml' means

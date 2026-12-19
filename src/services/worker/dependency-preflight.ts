@@ -16,6 +16,7 @@ import {
 interface DependencyPreflightSettings {
   CLAUDE_MEM_PROVIDER?: string;
   CLAUDE_MEM_CHROMA_ENABLED?: string;
+  CLAUDE_MEM_VECTOR_BACKEND?: string;
 }
 
 interface ClassifiedClaudeSetupError {
@@ -151,7 +152,7 @@ function resolveUvxCommand(options: WorkerDependencyPreflightOptions): string {
 
 export function runWorkerDependencyPreflight(options: WorkerDependencyPreflightOptions): DependencyHealthSnapshot {
   const provider = options.settings.CLAUDE_MEM_PROVIDER || 'claude';
-  const chromaEnabled = options.settings.CLAUDE_MEM_CHROMA_ENABLED !== 'false';
+  const chromaEnabled = options.settings.CLAUDE_MEM_VECTOR_BACKEND !== 'qdrant' && options.settings.CLAUDE_MEM_CHROMA_ENABLED !== 'false';
 
   if (provider === 'claude') {
     const findClaudeExecutable = options.findClaudeExecutable ?? (() => defaultFindClaudeExecutable('WORKER'));

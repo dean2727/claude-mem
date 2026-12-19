@@ -6,6 +6,8 @@ import { logger } from '../../utils/logger.js';
 import { getProjectContext } from '../../utils/project-name.js';
 import { ChromaSync, MergedIntoProjectTarget } from '../sync/ChromaSync.js';
 import { emitRemapProject, hasSyncLane } from '../sync/remap-outbox.js';
+import { SettingsDefaultsManager } from '../../shared/SettingsDefaultsManager.js';
+import { QdrantSync } from '../sync/QdrantSync.js';
 import { paths } from '../../shared/paths.js';
 import { openConfiguredSqliteDatabase } from '../sqlite/connection.js';
 
@@ -311,22 +313,24 @@ export async function adoptMergedWorktrees(opts: {
   }
 
   if (!dryRun && adoptedChromaTargets.length > 0) {
-    const chromaSync = new ChromaSync('claude-mem');
     try {
+      const settings = SettingsDefaultsManager.loadFromFile(paths.settings());
+      const chromaSync = settings.CLAUDE_MEM_VECTOR_BACKEND === 'qdrant'
+        ? new QdrantSync(settings) : new ChromaSync('claude-mem');
       await chromaSync.updateMergedIntoProject(adoptedChromaTargets, parentProject);
       result.chromaUpdates = adoptedChromaTargets.length;
     } catch (err) {
       if (err instanceof Error) {
         logger.error(
           'SYSTEM',
-          'Worktree adoption Chroma patch failed (SQL already committed)',
+          'Worktree adoption vector patch failed (SQL already committed)',
           { parentProject, sqliteIdCount: adoptedChromaTargets.length },
           err
         );
       } else {
         logger.error(
           'SYSTEM',
-          'Worktree adoption Chroma patch failed (SQL already committed)',
+          'Worktree adoption vector patch failed (SQL already committed)',
           { parentProject, sqliteIdCount: adoptedChromaTargets.length, error: String(err) }
         );
       }

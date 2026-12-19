@@ -52,7 +52,7 @@ export class ChromaSearchStrategy {
 
     const whereFilter = this.buildWhereFilter(searchType, project, platformSource);
 
-    logger.debug('SEARCH', 'ChromaSearchStrategy: Querying Chroma', { query, searchType });
+    logger.debug('SEARCH', 'Querying vector index', { query, searchType });
 
     return await this.executeChromaSearch(query, whereFilter, {
       searchObservations, searchSessions, searchPrompts,
@@ -87,7 +87,7 @@ export class ChromaSearchStrategy {
       return {
         results: { observations: [], sessions: [], prompts: [] },
         usedChroma: true,
-        strategy: 'chroma'
+        strategy: this.chromaSync.backend ?? 'chroma'
       };
     }
 
@@ -134,7 +134,7 @@ export class ChromaSearchStrategy {
     return {
       results: { observations, sessions, prompts },
       usedChroma: true,
-      strategy: 'chroma'
+      strategy: this.chromaSync.backend ?? 'chroma'
     };
   }
 

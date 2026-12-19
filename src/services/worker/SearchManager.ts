@@ -27,9 +27,10 @@ import { ChromaUnavailableError } from './search/errors.js';
  */
 export interface SearchTelemetryEnvelope {
   result_count?: number;
-  search_strategy?: 'chroma' | 'fts' | 'filter_only';
+  search_strategy?: 'chroma' | 'qdrant' | 'fts' | 'filter_only';
   chroma_available?: boolean;
-  fallback_reason?: 'none' | 'chroma_connection' | 'chroma_error' | 'chroma_not_initialized';
+  qdrant_available?: boolean;
+  fallback_reason?: 'qdrant_error' | 'none' | 'chroma_connection' | 'chroma_error' | 'chroma_not_initialized';
 }
 
 export class SearchManager {
@@ -109,7 +110,7 @@ export class SearchManager {
   ): Promise<T[]> {
     const whereFilter = this.buildDocTypeWhereFilter(docType, project, platformSource);
     const chromaResults = await this.queryChroma(query, 100, whereFilter);
-    logger.debug('SEARCH', 'Chroma returned semantic matches', { matchCount: chromaResults?.ids?.length ?? 0 });
+    logger.debug('SEARCH', 'Vector index returned semantic matches', { matchCount: chromaResults?.ids?.length ?? 0 });
 
     if (chromaResults?.ids && chromaResults.ids.length > 0) {
       const ninetyDaysAgo = Date.now() - SEARCH_CONSTANTS.RECENCY_WINDOW_MS;
@@ -378,7 +379,7 @@ export class SearchManager {
     let platformScopedChromaZeroFallback = false;
 
     const chromaResults = await this.queryChroma(query, 100, whereFilter);
-    logger.debug('SEARCH', 'ChromaDB returned semantic matches', { matchCount: chromaResults.ids.length });
+    logger.debug('SEARCH', 'Vector index returned semantic matches', { matchCount: chromaResults.ids.length });
 
     if (chromaResults.ids.length > 0) {
       const { dateRange } = options;
@@ -448,7 +449,7 @@ export class SearchManager {
       }
     } else {
       if (options.platformSource) {
-        logger.debug('SEARCH', 'Platform-scoped ChromaDB search found no matches; falling back to scoped FTS5 search', {});
+        logger.debug('SEARCH', 'Platform-scoped Vector index search found no matches; falling back to scoped FTS5 search', {});
         platformScopedChromaZeroFallback = true;
 
         if (searchObservations) {
@@ -461,7 +462,7 @@ export class SearchManager {
           prompts = this.sessionSearch.searchUserPrompts(query, options);
         }
       } else {
-        logger.debug('SEARCH', 'ChromaDB found no matches (final result, no FTS5 fallback)', {});
+        logger.debug('SEARCH', 'Vector index found no matches (final result, no FTS5 fallback)', {});
       }
     }
 
@@ -508,7 +509,7 @@ export class SearchManager {
     // PATH 2: CHROMA SEMANTIC SEARCH (query text + Chroma available)
     else if (this.chromaSync) {
       let chromaSucceeded = false;
-      logger.debug('SEARCH', 'Using ChromaDB semantic search', { typeFilter: category || 'all' });
+      logger.debug('SEARCH', 'Using Vector index semantic search', { typeFilter: category || 'all' });
 
       const whereFilters: Array<Record<string, any>> = [];
       if (category === 'observations') {
@@ -548,7 +549,7 @@ export class SearchManager {
           message: errorObject.message,
           isConnectionError: chromaError instanceof ChromaUnavailableError,
         };
-        logger.warn('SEARCH', 'ChromaDB semantic search failed, falling back to FTS5 keyword search', {}, errorObject);
+        logger.warn('SEARCH', 'Vector index semantic search failed, falling back to FTS5 keyword search', {}, errorObject);
         chromaFailed = true;
 
         if (searchObservations) {
@@ -564,7 +565,7 @@ export class SearchManager {
     }
     // PATH 3: FTS5 KEYWORD SEARCH (Chroma not initialized)
     else if (query) {
-      logger.debug('SEARCH', 'ChromaDB not initialized — falling back to FTS5 keyword search', {});
+      logger.debug('SEARCH', 'Vector index not initialized — falling back to FTS5 keyword search', {});
       try {
         if (searchObservations) {
           observations = this.sessionSearch.searchObservations(query, { ...options, type: effectiveObsType, concepts, files });
@@ -597,7 +598,7 @@ export class SearchManager {
       } else if (this.chromaSync) {
         // PATH 2: Chroma semantic search, degrading to FTS5 on error or
         // platform-scoped zeroes caused by pre-platform Chroma metadata.
-        searchStrategy = chromaFailed || platformScopedChromaZeroFallback ? 'fts' : 'chroma';
+        searchStrategy = chromaFailed || platformScopedChromaZeroFallback ? 'fts' : (this.chromaSync.backend ?? 'chroma');
         if (chromaFailed) {
           fallbackReason = chromaFailureReason?.isConnectionError ? 'chroma_connection' : 'chroma_error';
         } else if (platformScopedChromaZeroFallback) {
@@ -612,7 +613,12 @@ export class SearchManager {
       }
       telemetryOut.result_count = totalResults;
       telemetryOut.search_strategy = searchStrategy;
-      telemetryOut.chroma_available = this.chromaSync !== null && !chromaFailed;
+      if (this.chromaSync?.backend === 'qdrant') {
+        telemetryOut.qdrant_available = !chromaFailed;
+        if (fallbackReason !== 'none') fallbackReason = 'qdrant_error';
+      } else {
+        telemetryOut.chroma_available = this.chromaSync !== null && !chromaFailed;
+      }
       telemetryOut.fallback_reason = fallbackReason;
     }
 
@@ -631,7 +637,9 @@ export class SearchManager {
         return {
           content: [{
             type: 'text' as const,
-            text: ResultFormatter.formatChromaFailureMessage(chromaFailureReason)
+            text: this.chromaSync?.backend === 'qdrant'
+              ? 'Qdrant search failed and keyword search found no results. Check /api/qdrant/status?deep=1.'
+              : ResultFormatter.formatChromaFailureMessage(chromaFailureReason)
           }]
         };
       }

@@ -2,13 +2,15 @@
 import express, { Request, Response } from 'express';
 import { BaseRouteHandler } from '../BaseRouteHandler.js';
 import { ChromaMcpManager } from '../../../sync/ChromaMcpManager.js';
-import { logger } from '../../../../utils/logger.js';
+import type { QdrantSync } from '../../../sync/QdrantSync.js';
 import { SettingsDefaultsManager } from '../../../../shared/SettingsDefaultsManager.js';
 import { USER_SETTINGS_PATH } from '../../../../shared/paths.js';
 
 export class ChromaRoutes extends BaseRouteHandler {
+  constructor(private qdrant: () => QdrantSync | null = () => null) { super(); }
+
   setupRoutes(app: express.Application): void {
-    app.get('/api/chroma/status', this.handleGetStatus.bind(this));
+    app.get(['/api/chroma/status', '/api/vector/status', '/api/qdrant/status'], this.handleGetStatus.bind(this));
   }
 
   private handleGetStatus = this.wrapHandler(async (req: Request, res: Response): Promise<void> => {
@@ -21,12 +23,23 @@ export class ChromaRoutes extends BaseRouteHandler {
       deepRaw !== 'false' &&
       deepRaw !== '0';
 
-    if (!chromaEnabled) {
+    const usingQdrant = settings.CLAUDE_MEM_VECTOR_BACKEND === 'qdrant';
+    if (usingQdrant && req.path !== '/api/chroma/status') {
+      const client = this.qdrant();
+      try {
+        if (!client) throw new Error('Not initialized');
+        res.json(await client.status(deepEnabled));
+      } catch {
+        res.status(503).json({ backend: 'qdrant', status: 'unhealthy', connected: false, deep: deepEnabled });
+      }
+      return;
+    }
+    if (usingQdrant || !chromaEnabled || req.path === '/api/qdrant/status') {
       res.json({
         status: 'disabled',
         connected: false,
         timestamp: new Date().toISOString(),
-        details: 'Chroma is disabled via CLAUDE_MEM_CHROMA_ENABLED=false',
+        details: 'Requested vector backend is disabled',
         deep: deepEnabled
       });
       return;
